@@ -73,26 +73,69 @@ Invoke-RestMethod http://127.0.0.1:8107/v1/chat/completions `
   -Method Post -ContentType 'application/json' -Body $body
 ```
 
-### Existing local installation
+### Adapt a batch launcher to your hardware
 
-The working installation on the port author's machine uses:
+Save this example as `run-windows.bat` in the repository root. Edit `MODEL`, `THREADS`, and `CTX`
+for your machine. If you installed the executable elsewhere, change `RUNTIME` to the directory
+containing `llama-server.exe` and its runtime DLLs. This is a starting configuration, not a tuned
+hardware preset.
 
-- Source and build tree: `C:\LMStudio\GGUF_SLMs\openset-llm`.
-- Executable and DLLs: `C:\LMStudio\GGUF_SLMs\Bonsai-2.5\bin-openset\llama-server.exe` and its directory.
-- Launcher: `C:\LMStudio\GGUF_SLMs\bonsai.bat`; select **3) cpu**, then a context preset.
+```bat
+@echo off
+setlocal
+set "RUNTIME=%~dp0llama.cpp\build\bin"
+set "MODEL=C:\models\Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf"
+set "THREADS=8"
+set "CTX=4096"
+set "PORT=8107"
+set "PATH=%RUNTIME%;%PATH%"
 
-```powershell
-& 'C:\LMStudio\GGUF_SLMs\bonsai.bat' cpu 8k
-# Or open the interactive menu:
-& 'C:\LMStudio\GGUF_SLMs\bonsai.bat'
+if not exist "%RUNTIME%\llama-server.exe" (
+  echo Missing llama-server.exe. Check RUNTIME.
+  exit /b 1
+)
+if not exist "%MODEL%" (
+  echo Missing model. Check MODEL.
+  exit /b 1
+)
+
+"%RUNTIME%\llama-server.exe" ^
+  -m "%MODEL%" --alias winset-llm ^
+  --host 127.0.0.1 --port %PORT% ^
+  -ngl 0 -t %THREADS% -c %CTX% -ub 256 -np 1 ^
+  --cache-ram 0 --ctx-checkpoints 1 --jinja --reasoning off %*
+exit /b %ERRORLEVEL%
 ```
 
-That launcher is machine-local and is not included in this repository. Its CPU preset enables
-X1/MTP, adaptive draft depth, compact KV caches, prompt resume, and optional Windows large pages.
-It serves the API at <http://127.0.0.1:8107/v1> with model ID `ternary-bonsai-2.5-27b` and disables
-the web UI. Its experimental `FL128` and quantized KV settings can change numerical results.
-Large pages require the Windows **Lock pages in memory** privilege (`SeLockMemoryPrivilege`);
-without it, the kernel falls back to regular pages.
+Run it from PowerShell with `.\run-windows.bat`, or double-click it. Extra arguments can be
+passed after the filename, for example `.\run-windows.bat --no-webui` for API-only serving.
+
+Tune one setting at a time using the same prompts, while watching memory use and tokens per second:
+
+- **Threads:** start near your physical CPU core count, then compare lower and higher counts.
+  More threads can reduce speed once memory bandwidth is saturated. Do not copy another CPU's `-t 16` blindly.
+- **Context and RAM:** start at `CTX=4096` with the default F16 cache. Increase context only while
+  enough RAM remains for weights, caches, recurrent-state checkpoints, and Windows. Paging can erase the speed gain.
+- **CPU features:** the native build selects instructions for your CPU. AVX2 and AVX-512 machines
+  need different tuning; a binary built with `GGML_NATIVE=ON` is not a portable download.
+- **Speculation:** with a compatible MTP model, try `--spec-type draft-mtp --spec-draft-n-max 2`
+  first, then compare depths 3 and higher only with enough RAM. It can be slower on AVX2 and some prompt types.
+  Omit these arguments to return to plain decoding. `set "LLAMA_SPEC_ADAPT=1"` before the server
+  command enables adaptive depth, bounded by the requested maximum.
+- **Compact caches:** try `-ctk q8_K -ctv q8_K` when context memory is the limit. On AVX-512,
+  `-ctk kv6 -ctv kv6` or `-ctk kv5 -ctv kv5` use less memory. These are experimental, change
+  numerical results, and do not make every context size fit. Measure quality as well as speed.
+- **Prompt reuse:** to reuse agent prefixes, add `set "LLAMA_RESUME=1"` and
+  `set "LLAMA_RESUME_DIR=%~dp0state"` before the server command. This stores prompt states on disk;
+  choose the location deliberately and delete its contents when you want to clear them.
+- **Large pages:** optionally add `set "GGML_PTQ1_THP=1"`. Windows must grant your user
+  **Lock pages in memory** (`SeLockMemoryPrivilege`); sign out and back in after changing that policy.
+  Without the privilege or an available large-page allocation, the kernel uses regular pages.
+
+Existing batch launchers such as `bonsai.bat` are examples of local tuning, not the source of truth.
+Adapt their executable/model paths, thread count, context, cache type, and speculation settings to
+your machine. Do not assume their RAM estimates or throughput apply to yours. Keep experimental
+`GGML_PTQ1_FL128` settings off initially; they can change numerical results.
 
 ## Upstream openset-llm documentation
 
