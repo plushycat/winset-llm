@@ -136,6 +136,7 @@ static void ptq1p_prof_dump(void) {
 // GGML_PTQ1_THP=2 (K7): THP is not granted on a nearly full box, so take explicit hugetlbfs pages instead: one
 // MAP_HUGETLB arena sized from HugePages_Free (reserve them first: sudo sysctl vm.nr_hugepages=N), bump-allocated
 // 4 KB-aligned; a tensor that doesn't fit falls back to the normal allocation.
+#if defined(__linux__)
 static char * ptq1p_huge_base; static size_t ptq1p_huge_size, ptq1p_huge_used; static int ptq1p_huge_init;
 static pthread_mutex_t ptq1p_huge_mu = PTHREAD_MUTEX_INITIALIZER;
 static void * ptq1p_alloc_huge(size_t bytes) {
@@ -167,6 +168,53 @@ static void * ptq1p_alloc_packed(size_t bytes) {
     if (p) madvise(p, sz, MADV_HUGEPAGE);
     return p;
 }
+#elif defined(_WIN32)
+static ptq1_mutex_t ptq1p_lp_mu = PTQ1_MUTEX_INITIALIZER;
+static size_t ptq1p_lp_min = 0;
+static int ptq1p_lp_state = 0; // 0=uninit, 1=enabled, -1=unavailable
+static void ptq1p_lp_init(void) {
+    ptq1_mutex_lock(&ptq1p_lp_mu);
+    if (ptq1p_lp_state == 0) {
+        SIZE_T lp = GetLargePageMinimum();
+        HANDLE tok = NULL;
+        if (lp > 0 && OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok)) {
+            TOKEN_PRIVILEGES tp;
+            tp.PrivilegeCount = 1;
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            if (LookupPrivilegeValueA(NULL, "SeLockMemoryPrivilege", &tp.Privileges[0].Luid)) {
+                AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL);
+                if (GetLastError() == ERROR_SUCCESS) {
+                    ptq1p_lp_min = (size_t) lp;
+                    ptq1p_lp_state = 1;
+                    fprintf(stderr, "ptq1: Win32 large pages (%zu KB) enabled\n", ptq1p_lp_min >> 10);
+                }
+            }
+            CloseHandle(tok);
+        }
+        if (ptq1p_lp_state == 0) {
+            ptq1p_lp_state = -1;
+            fprintf(stderr, "ptq1: Win32 large pages unavailable (grant SeLockMemoryPrivilege for 2 MB pages); using 4 KB pages\n");
+        }
+    }
+    ptq1_mutex_unlock(&ptq1p_lp_mu);
+}
+static void * ptq1p_alloc_packed(size_t bytes) {
+    const char * thp = getenv("GGML_PTQ1_THP");
+    if (thp && atoi(thp) >= 1) {
+        if (ptq1p_lp_state == 0) ptq1p_lp_init();
+        if (ptq1p_lp_state == 1) {
+            const size_t sz = (bytes + ptq1p_lp_min - 1) / ptq1p_lp_min * ptq1p_lp_min;
+            void * p = VirtualAlloc(NULL, sz, MEM_COMMIT | MEM_RESERVE | MEM_LARGE_PAGES, PAGE_READWRITE);
+            if (p) return p;
+        }
+    }
+    return aligned_alloc(64, (bytes + 63) / 64 * 64);
+}
+#else
+static void * ptq1p_alloc_packed(size_t bytes) {
+    return aligned_alloc(64, (bytes + 63) / 64 * 64);
+}
+#endif
 
 // GGML_PTQ1_TRACE=1 (dev only, K6): every thread times the phases of every M = 1 call and the dump at exit shows
 // where the "barrier" phase goes: late exit from the previous graph barrier (enter lateness), a slow quantize, or
@@ -329,12 +377,12 @@ static bool ptq1p_mul_mat(const struct ggml_compute_params * params, struct ggml
 #endif
             ptq1p_init_entry(ne, src0->data, rows, k);
             ne->packed = ptq1p_alloc_packed((size_t) (ne->panel_stride * ne->npanel));
-            pthread_mutex_lock(&ptq1f_mu); ne->next = ptq1p_list; __atomic_store_n(&ptq1p_list, ne, __ATOMIC_RELEASE); pthread_mutex_unlock(&ptq1f_mu);
+            ptq1_mutex_lock(&ptq1f_mu); ne->next = ptq1p_list; __atomic_store_n(&ptq1p_list, ne, __ATOMIC_RELEASE); ptq1_mutex_unlock(&ptq1f_mu);
         }
         ggml_barrier(params->threadpool);
-        pthread_mutex_lock(&ptq1f_mu);
+        ptq1_mutex_lock(&ptq1f_mu);
         for (ptq1p_entry * it = ptq1p_list; it; it = it->next) if (it->src == src0->data) { e = it; break; }
-        pthread_mutex_unlock(&ptq1f_mu);
+        ptq1_mutex_unlock(&ptq1f_mu);
         const int64_t per = (e->npanel + nth - 1) / nth;
 #if PTQ1V_OK
         if (ptq1p_mode5()) ptq1v_repack_panels(e, PTQ1F_MIN(e->npanel, ith * per), PTQ1F_MIN(e->npanel, (ith + 1) * per)); else

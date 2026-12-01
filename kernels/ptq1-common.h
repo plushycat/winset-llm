@@ -8,6 +8,23 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#ifdef _WIN32
+#include <malloc.h>
+#include <windows.h>
+#ifndef aligned_alloc
+#define aligned_alloc(a, s) _aligned_malloc((s), (a))
+#endif
+typedef SRWLOCK ptq1_mutex_t;
+#define PTQ1_MUTEX_INITIALIZER SRWLOCK_INIT
+static inline void ptq1_mutex_lock(ptq1_mutex_t * m) { AcquireSRWLockExclusive(m); }
+static inline void ptq1_mutex_unlock(ptq1_mutex_t * m) { ReleaseSRWLockExclusive(m); }
+#else
+#include <pthread.h>
+typedef pthread_mutex_t ptq1_mutex_t;
+#define PTQ1_MUTEX_INITIALIZER PTHREAD_MUTEX_INITIALIZER
+static inline void ptq1_mutex_lock(ptq1_mutex_t * m) { pthread_mutex_lock(m); }
+static inline void ptq1_mutex_unlock(ptq1_mutex_t * m) { pthread_mutex_unlock(m); }
+#endif
 
 static inline uint8_t ptq1f_trit(uint8_t b, int n) {          // reference decode, n-th trit in {0,1,2}
     static const uint8_t pow3[5] = {1, 3, 9, 27, 81};

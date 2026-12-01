@@ -15,6 +15,8 @@
 #if defined(__linux__)
 #include <unistd.h>
 #include <sys/mman.h>
+#elif defined(_WIN32)
+#include <windows.h>
 #endif
 
 static int ptq1d_on_cache = -1;
@@ -56,6 +58,20 @@ static inline void ptq1d_drop(const void * p, size_t n, int anon_ok) {
     const int rc = madvise((void *) a, b - a, MADV_DONTNEED);
     if (ptq1d_on() >= 2) fprintf(stderr, "ptq1 drop: %zu KiB %s source pages at %p (rc %d)\n", (size_t) (b - a) >> 10,
                                  kind == 1 ? "file" : "anon", p, rc);
+#elif defined(_WIN32)
+    (void) anon_ok;
+    if (!p || !n || !ptq1d_on()) return;
+    MEMORY_BASIC_INFORMATION mbi;
+    if (VirtualQuery(p, &mbi, sizeof(mbi)) != sizeof(mbi)) return;
+    if (mbi.State != MEM_COMMIT || mbi.Type != MEM_MAPPED || (mbi.Protect & 0xFF) != PAGE_READONLY) return;
+    if ((uintptr_t) p + n > (uintptr_t) mbi.BaseAddress + mbi.RegionSize) return;
+    SYSTEM_INFO si; GetSystemInfo(&si);
+    const uintptr_t pg = (uintptr_t) (si.dwPageSize ? si.dwPageSize : 4096);
+    const uintptr_t a = ((uintptr_t) p + pg - 1) & ~(pg - 1), b = ((uintptr_t) p + n) & ~(pg - 1);
+    if (b <= a) return;
+    // VirtualUnlock on unlocked file-backed pages trims them from the process working set without unmapping.
+    VirtualUnlock((void *) a, b - a);
+    if (ptq1d_on() >= 2) fprintf(stderr, "ptq1 drop: %zu KiB file source pages at %p\n", (size_t) (b - a) >> 10, p);
 #else
     (void) p; (void) n; (void) anon_ok;
 #endif

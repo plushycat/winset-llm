@@ -9,6 +9,12 @@
 #include <mutex>
 #include <vector>
 #include <cstring>
+#ifdef _WIN32
+#include <malloc.h>
+#ifndef aligned_alloc
+#define aligned_alloc(a, s) _aligned_malloc((s), (a))
+#endif
+#endif
 struct x1q4k_blk { uint16_t d, dmin; uint8_t scales[12]; uint8_t qs[128]; };           // = block_q4_K (144 B)
 struct x1q8k_blk { float d; int8_t qs[256]; int16_t bsums[16]; };                        // = block_q8_K (292 B)
 static_assert(sizeof(x1q4k_blk) == 144, "q4_K layout");

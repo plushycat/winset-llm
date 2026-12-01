@@ -69,12 +69,21 @@ typedef struct {
     int8_t * K8;      // [T][DMAX]      kv4/5/6: K tile unpacked to int8 levels
 } attnf_ws;
 
+#ifdef _WIN32
+#include <malloc.h>
+static inline void * attnf_aligned_alloc(size_t a, size_t s) { return _aligned_malloc(s, a); }
+static inline void   attnf_aligned_free(void * p) { _aligned_free(p); }
+#else
+static inline void * attnf_aligned_alloc(size_t a, size_t s) { return aligned_alloc(a, s); }
+static inline void   attnf_aligned_free(void * p) { free(p); }
+#endif
+
 struct attnf_ws_owner {
     attnf_ws * value = NULL;
     ~attnf_ws_owner() {
         if (value) {
-            free(value->Q);   // Q is the first slice of the aligned allocation
-            free(value);
+            attnf_aligned_free(value->Q);   // Q is the first slice of the aligned allocation
+            attnf_aligned_free(value);
         }
     }
 };
@@ -84,10 +93,10 @@ static attnf_ws * attnf_ws_get(void) {
     if (owner.value) return owner.value;
     const size_t RD = (size_t) ATTNF_RMAX * ATTNF_DMAX, TD = (size_t) ATTNF_T * ATTNF_DMAX, RT = (size_t) ATTNF_RMAX * ATTNF_T;
     const size_t bytes = sizeof(float) * (RD + ATTNF_RMAX + TD + TD + RT + RT + RD + RD) + 2 * RD + TD + 64 * 16;
-    char * p = (char *) aligned_alloc(64, (bytes + 63) / 64 * 64);
+    char * p = (char *) attnf_aligned_alloc(64, (bytes + 63) / 64 * 64);
     if (!p) return NULL;
-    attnf_ws * w = (attnf_ws *) aligned_alloc(64, (sizeof(attnf_ws) + 63) / 64 * 64);
-    if (!w) { free(p); return NULL; }
+    attnf_ws * w = (attnf_ws *) attnf_aligned_alloc(64, (sizeof(attnf_ws) + 63) / 64 * 64);
+    if (!w) { attnf_aligned_free(p); return NULL; }
     memset(w, 0, sizeof(*w));
 #define ATTNF_TAKE(dst, T_, n) do { dst = (T_ *) p; p += ((n) * sizeof(T_) + 63) / 64 * 64; } while (0)
     ATTNF_TAKE(w->Q, float, RD);  ATTNF_TAKE(w->Qu, uint8_t, RD); ATTNF_TAKE(w->Qu2, uint8_t, RD); ATTNF_TAKE(w->dQ, float, ATTNF_RMAX);
