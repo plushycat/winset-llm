@@ -1,4 +1,103 @@
-<h1 align="center">openset-llm</h1>
+<h1 align="center">winset-llm</h1>
+
+**Native Windows CPU kernel port of [opensetlabs/openset-llm](https://github.com/opensetlabs/openset-llm).**
+
+This fork adapts openset-llm's CPU kernels for native Windows: Win32 locks, aligned allocation,
+mapped-page trimming, and optional large pages. The inference engine, model support, and optimization
+work originate in openset-llm and PrismML's llama.cpp fork. This is a Windows port of that work.
+
+## Native Windows build
+
+The working local build uses Windows x86-64, LLVM-MinGW Clang, CMake, and Ninja. Put their `bin`
+directories on `PATH`. Install Git for Windows, including Git Bash, to apply the upstream patches.
+These instructions use PowerShell. The Bash `install.sh`, `start`, and `serve` scripts below are
+the upstream Linux/WSL workflow, not the native Windows launcher.
+
+```powershell
+git clone https://github.com/plushycat/winset-llm.git
+cd winset-llm
+git clone https://github.com/PrismML-Eng/llama.cpp.git llama.cpp
+git -C llama.cpp checkout e3de715222b2667c54a267441159a5729f11155e
+& "$env:ProgramFiles\Git\bin\bash.exe" patches/apply.sh llama.cpp
+
+cmake -S llama.cpp -B llama.cpp/build -G Ninja `
+  -DCMAKE_BUILD_TYPE=Release `
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ `
+  -DCMAKE_C_FLAGS=-D_WIN32_WINNT=0x0A00 `
+  -DCMAKE_CXX_FLAGS=-D_WIN32_WINNT=0x0A00 `
+  -DGGML_NATIVE=ON -DGGML_CUDA=OFF -DGGML_VULKAN=OFF `
+  -DBUILD_SHARED_LIBS=OFF -DLLAMA_CURL=OFF `
+  -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_MTMD=OFF
+cmake --build llama.cpp/build --target llama-server --parallel
+```
+
+The executable is `llama.cpp\build\bin\llama-server.exe`. `GGML_NATIVE=ON` targets the build
+machine's CPU; rebuild for another CPU. AVX-512 VNNI/VBMI enables the fastest kernel path;
+AVX2 uses the 256-bit path. This port uses LLVM-MinGW; MSVC builds are not covered here.
+Keep the matching toolchain runtime DLLs accessible through `PATH` or beside the executable.
+The installed local runtime contains `libc++.dll`, `libomp.dll`, `libunwind.dll`, and `libwinpthread-1.dll`.
+
+## Launch on Windows
+
+Supply a compatible ternary PTQ1_0 GGUF model. The working local setup uses
+`Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`. Model weights are not included. For speculative decoding,
+the model must contain a compatible MTP head; `scripts/graft_mtp.py` prepares one from a compatible
+base and sidecar. The plain launch below does not require an MTP head.
+
+From the repository root, set your model path and thread count:
+
+```powershell
+$modelPath = 'C:\models\Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf'
+& .\llama.cpp\build\bin\llama-server.exe `
+  -m $modelPath --alias winset-llm `
+  --host 127.0.0.1 --port 8107 `
+  -ngl 0 -t 16 -c 4096 -ub 256 -np 1 `
+  --cache-ram 0 --ctx-checkpoints 1 --jinja --reasoning off
+```
+
+Open the chat page at <http://127.0.0.1:8107>. The OpenAI-compatible API is
+<http://127.0.0.1:8107/v1>. Wait for model loading and weight repacking to finish. Ctrl+C stops
+the server. With a compatible grafted MTP head and enough RAM, add
+`--spec-type draft-mtp --spec-draft-n-max 3`. Larger contexts and draft depths require more RAM.
+
+Check the running server from another PowerShell window:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8107/health
+$body = @{
+  model = 'winset-llm'
+  messages = @(@{ role = 'user'; content = 'Write a haiku about cache misses.' })
+  max_tokens = 128
+} | ConvertTo-Json -Depth 5
+Invoke-RestMethod http://127.0.0.1:8107/v1/chat/completions `
+  -Method Post -ContentType 'application/json' -Body $body
+```
+
+### Existing local installation
+
+The working installation on the port author's machine uses:
+
+- Source and build tree: `C:\LMStudio\GGUF_SLMs\openset-llm`.
+- Executable and DLLs: `C:\LMStudio\GGUF_SLMs\Bonsai-2.5\bin-openset\llama-server.exe` and its directory.
+- Launcher: `C:\LMStudio\GGUF_SLMs\bonsai.bat`; select **3) cpu**, then a context preset.
+
+```powershell
+& 'C:\LMStudio\GGUF_SLMs\bonsai.bat' cpu 8k
+# Or open the interactive menu:
+& 'C:\LMStudio\GGUF_SLMs\bonsai.bat'
+```
+
+That launcher is machine-local and is not included in this repository. Its CPU preset enables
+X1/MTP, adaptive draft depth, compact KV caches, prompt resume, and optional Windows large pages.
+It serves the API at <http://127.0.0.1:8107/v1> with model ID `ternary-bonsai-2.5-27b` and disables
+the web UI. Its experimental `FL128` and quantized KV settings can change numerical results.
+Large pages require the Windows **Lock pages in memory** privilege (`SeLockMemoryPrivilege`);
+without it, the kernel falls back to regular pages.
+
+## Upstream openset-llm documentation
+
+The documentation and benchmark claims below describe the upstream Linux/WSL project.
+They are retained for attribution and reference, not as Windows benchmark results.
 
 <p align="center"><b>Fast LLM inference on the hardware you already own. No GPU. 8 GB of RAM.</b></p>
 
